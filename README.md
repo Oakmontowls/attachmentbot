@@ -86,9 +86,57 @@ AttachmentBot is a Discord moderation bot focused on detecting image-based scam 
 
 - Sends configurable responses when a message contains a literal trigger, matches a regular expression, or contains a configured Discord sticker ID.
 - Supports multiple triggers for one response, a per-trigger response chance from 0 through 1, and persistent cooldowns in seconds.
+- Can automatically delete each response after its configured duration; `0` keeps it.
 - Can respond even when another moderation module deletes the triggering message.
 - Prevents configured responses from creating user, role, or everyone mentions.
 - Is disabled by default and can be removed independently of the other feature modules.
+
+### Role-based nickname suffixes
+
+- Maps Discord roles to suffixes appended to matching members' nicknames.
+- Uses the suffix belonging to the member's highest-positioned configured role.
+- Restores the original nickname when roles are removed or the feature is disabled.
+- Reconciles configured members at startup and can be manually synchronized.
+- Is disabled by default and requires Manage Nicknames plus sufficient role hierarchy.
+
+Use `suffix_audit.py SERVER_ID` to report members whose nickname already ends in a
+configured suffix but who are not in the managed-state table. The report shows
+whether each member has a matching role. Run it again with `--adopt` to record only
+members with matching roles without changing their nickname:
+
+```powershell
+python suffix_audit.py 123456789012345678
+python suffix_audit.py 123456789012345678 --adopt
+```
+
+Reports are written as UTF-8 to `suffix_audit_SERVER_ID.txt`. Use
+`--output path/to/report.txt` to choose another location.
+
+Back up former suffixes from Discord's server audit log with:
+
+```powershell
+python backup_suffix_audit.py 123456789012345678
+```
+
+This reads nickname-change audit entries made by the current bot, extracts configured
+suffixes from the previous nickname, and writes
+`discord_suffix_audit_SERVER_ID.json`. The bot needs View Audit Log. Use
+`--all-actors` to include changes by administrators and other bots, `--limit 0` to
+scan every available entry, or `--output` to choose another path.
+
+Restore missing roles from current configured nickname suffixes with a dry run,
+review its JSON report, and then explicitly apply the changes:
+
+```powershell
+python restore_suffix_roles.py 123456789012345678
+python restore_suffix_roles.py 123456789012345678 --apply
+```
+
+The bot needs the Server Members intent, Manage Roles, and a role above every role
+it assigns and every member it updates. If a legacy nickname has multiple suffixes
+and at least one already matches a role the member holds, the highest-positioned
+matching role's suffix is kept and the extras are removed. If none of the suffixes
+have matching roles, each unambiguous corresponding role is restored.
 
 ## Slash commands
 
@@ -107,7 +155,8 @@ All commands begin with `/ab`.
 - `/ab territory` contains manager-only territory-description settings.
 - `/ab recycle` enables duplicate detection and selects its monitored channel.
 - `/ab relay` enables news relaying and manages source-to-forum-thread routes.
-- `/ab respond` enables automatic responses and manages text, regex, and sticker-ID triggers with configurable chances and cooldowns.
+- `/ab respond` manages automatic responses, triggers, cooldowns, and deletion timing.
+- `/ab suffix` manages role-based nickname suffixes.
 
 Configuration commands require either the Discord Administrator permission or a manager role configured by an administrator.
 
@@ -115,16 +164,16 @@ OCR moderation reviews are configured through `/ab ocr moderation`. Add moderato
 
 ## Optional modules
 
-OCR, pressure, territory, recycle, relay, and respond are independent optional cogs. They share database, permission, activity-cache, and temporary-role services from `core/`, but none imports or requires another feature cog.
+OCR, pressure, territory, recycle, relay, respond, and suffix are independent optional cogs. They share database, permission, activity-cache, and temporary-role services from `core/`, but none imports or requires another feature cog.
 
-All six modules load by default. Set `ATTACHMENTBOT_MODULES` to a comma-separated subset to run only selected features:
+All seven modules load by default. Set `ATTACHMENTBOT_MODULES` to a comma-separated subset to run only selected features:
 
 ```powershell
 $env:ATTACHMENTBOT_MODULES="ocr,pressure"
 python main.py
 ```
 
-The available names are `ocr`, `pressure`, `territory`, `recycle`, `relay`, and `respond`. A module omitted from this setting is not loaded and its `/ab` command group is not registered. Optional-module load failures are logged without stopping the other modules. The shared `base` and `activity` cogs remain loaded because they provide `/ab`, permissions, and the rolling message cache.
+The available names are `ocr`, `pressure`, `territory`, `recycle`, `relay`, `respond`, and `suffix`. A module omitted from this setting is not loaded and its `/ab` command group is not registered. Optional-module load failures are logged without stopping the other modules. The shared `base` and `activity` cogs remain loaded because they provide `/ab`, permissions, and the rolling message cache.
 
 ### Configuring a news relay
 
@@ -148,7 +197,7 @@ $env:DISCORD_TOKEN="your-token"
 python main.py
 ```
 
-Invite the bot with the `bot` and `applications.commands` OAuth scopes. It needs access to read channel history and messages, send messages and attachments, embed links, manage messages, ban members when OCR account-removal actions are enabled, and manage the configured timeout role. The bot's role must be above the timeout role and any members it needs to moderate in Discord's role hierarchy.
+Invite the bot with the `bot` and `applications.commands` OAuth scopes. It needs access to read channel history and messages, send messages and attachments, embed links, manage messages, ban members when OCR account-removal actions are enabled, manage nicknames when suffixes are enabled, and manage the configured timeout role. The bot's role must be above the timeout role and any members whose nickname or roles it needs to manage in Discord's role hierarchy.
 
 Do not commit bot tokens, the SQLite database, logs, or locally saved detected images.
 

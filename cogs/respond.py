@@ -33,7 +33,7 @@ def parse_sticker_id(value: str) -> int:
 class RespondCog(
 	commands.GroupCog,
 	group_name="respond",
-	group_description="Configure automatic message responses.",
+	group_description="Manage automatic responses.",
 ):
 	def __init__(self, bot):
 		self.bot = bot
@@ -49,8 +49,8 @@ class RespondCog(
 	async def on_message(self, message: discord.Message):
 		await respond_service.handle_message(message)
 
-	@app_commands.command(name="enabled", description="Enable or disable automatic responses.")
-	@app_commands.describe(enabled="Whether configured responses should be sent.")
+	@app_commands.command(name="enabled", description="Toggle automatic responses.")
+	@app_commands.describe(enabled="New enabled state.")
 	async def respond_enabled(self, interaction: discord.Interaction, enabled: bool):
 		if not await require_manager(interaction):
 			return
@@ -60,13 +60,14 @@ class RespondCog(
 			ephemeral=True,
 		)
 
-	@app_commands.command(name="add", description="Create a response with its first trigger.")
+	@app_commands.command(name="add", description="Create a response and trigger.")
 	@app_commands.describe(
-		response="Message the bot should send.",
-		trigger="Text or regular expression that activates the response.",
-		chance="Chance to respond, from 0 through 1.",
-		cooldown_seconds="Seconds before this trigger can respond again.",
-		regex="Treat the trigger as a regular expression.",
+		response="Text to send.",
+		trigger="Text or regex trigger.",
+		chance="Chance from 0 to 1.",
+		cooldown_seconds="Trigger cooldown in seconds.",
+		delete_after_seconds="Delete delay; 0 keeps it.",
+		regex="Use regex matching.",
 	)
 	async def respond_add(
 		self,
@@ -75,6 +76,7 @@ class RespondCog(
 		trigger: app_commands.Range[str, 1, 500],
 		chance: app_commands.Range[float, 0.0, 1.0] = 1.0,
 		cooldown_seconds: app_commands.Range[int, 0, 31536000] = 0,
+		delete_after_seconds: app_commands.Range[int, 0, 31536000] = 0,
 		regex: bool = False,
 	):
 		if not await require_manager(interaction):
@@ -84,7 +86,12 @@ class RespondCog(
 		except ValueError as exc:
 			await interaction.response.send_message(str(exc), ephemeral=True)
 			return
-		response_id = db.add_auto_response(interaction.guild_id, response, interaction.user.id)
+		response_id = db.add_auto_response(
+			interaction.guild_id,
+			response,
+			interaction.user.id,
+			delete_after_seconds,
+		)
 		try:
 			trigger_id = db.add_auto_response_trigger(
 				interaction.guild_id,
@@ -102,13 +109,13 @@ class RespondCog(
 			f"Created response `{response_id}` with trigger `{trigger_id}`.", ephemeral=True,
 		)
 
-	@app_commands.command(name="trigger-add", description="Add another trigger to a response.")
+	@app_commands.command(name="trigger-add", description="Add a text trigger.")
 	@app_commands.describe(
-		response_id="Response ID shown by /ab respond list.",
-		trigger="Text or regular expression that activates the response.",
-		chance="Chance to respond, from 0 through 1.",
-		cooldown_seconds="Seconds before this trigger can respond again.",
-		regex="Treat the trigger as a regular expression.",
+		response_id="Response ID.",
+		trigger="Text or regex trigger.",
+		chance="Chance from 0 to 1.",
+		cooldown_seconds="Trigger cooldown in seconds.",
+		regex="Use regex matching.",
 	)
 	async def trigger_add(
 		self,
@@ -133,13 +140,13 @@ class RespondCog(
 			f"Added trigger `{trigger_id}` to response `{response_id}`.", ephemeral=True,
 		)
 
-	@app_commands.command(name="trigger-set", description="Change an existing response trigger.")
+	@app_commands.command(name="trigger-set", description="Update a text trigger.")
 	@app_commands.describe(
-		trigger_id="Trigger ID shown by /ab respond list.",
-		trigger="Replacement trigger text or regular expression.",
-		chance="Replacement response chance, from 0 through 1.",
-		cooldown_seconds="Replacement cooldown in seconds.",
-		regex="Whether the trigger is a regular expression.",
+		trigger_id="Trigger ID.",
+		trigger="New text or regex.",
+		chance="New chance from 0 to 1.",
+		cooldown_seconds="New cooldown in seconds.",
+		regex="Use regex matching.",
 	)
 	async def trigger_set(
 		self,
@@ -185,7 +192,7 @@ class RespondCog(
 			return
 		await interaction.response.send_message(f"Updated trigger `{trigger_id}`.", ephemeral=True)
 
-	@app_commands.command(name="trigger-remove", description="Remove a trigger from a response.")
+	@app_commands.command(name="trigger-remove", description="Remove a text trigger.")
 	async def trigger_remove(
 		self,
 		interaction: discord.Interaction,
@@ -198,12 +205,13 @@ class RespondCog(
 			f"Trigger `{trigger_id}` was {'removed' if removed else 'not found'}.", ephemeral=True,
 		)
 
-	@app_commands.command(name="sticker-create", description="Create a response with a sticker ID trigger.")
+	@app_commands.command(name="sticker-create", description="Create a sticker response.")
 	@app_commands.describe(
-		response="Message the bot should send.",
-		sticker_id="Discord sticker ID copied with Developer Mode.",
-		chance="Chance to respond, from 0 through 1.",
-		cooldown_seconds="Seconds before this sticker trigger can respond again.",
+		response="Text to send.",
+		sticker_id="Discord sticker ID.",
+		chance="Chance from 0 to 1.",
+		cooldown_seconds="Trigger cooldown in seconds.",
+		delete_after_seconds="Delete delay; 0 keeps it.",
 	)
 	async def sticker_create(
 		self,
@@ -212,6 +220,7 @@ class RespondCog(
 		sticker_id: str,
 		chance: app_commands.Range[float, 0.0, 1.0] = 1.0,
 		cooldown_seconds: app_commands.Range[int, 0, 31536000] = 0,
+		delete_after_seconds: app_commands.Range[int, 0, 31536000] = 0,
 	):
 		if not await require_manager(interaction):
 			return
@@ -220,7 +229,12 @@ class RespondCog(
 		except ValueError as exc:
 			await interaction.response.send_message(str(exc), ephemeral=True)
 			return
-		response_id = db.add_auto_response(interaction.guild_id, response, interaction.user.id)
+		response_id = db.add_auto_response(
+			interaction.guild_id,
+			response,
+			interaction.user.id,
+			delete_after_seconds,
+		)
 		try:
 			sticker_trigger_id = db.add_auto_response_sticker_trigger(
 				interaction.guild_id,
@@ -239,12 +253,12 @@ class RespondCog(
 			ephemeral=True,
 		)
 
-	@app_commands.command(name="sticker-add", description="Add a sticker ID trigger to a response.")
+	@app_commands.command(name="sticker-add", description="Add a sticker trigger.")
 	@app_commands.describe(
-		response_id="Response ID shown by /ab respond list.",
-		sticker_id="Discord sticker ID copied with Developer Mode.",
-		chance="Chance to respond, from 0 through 1.",
-		cooldown_seconds="Seconds before this sticker trigger can respond again.",
+		response_id="Response ID.",
+		sticker_id="Discord sticker ID.",
+		chance="Chance from 0 to 1.",
+		cooldown_seconds="Trigger cooldown in seconds.",
 	)
 	async def sticker_add(
 		self,
@@ -273,12 +287,12 @@ class RespondCog(
 			ephemeral=True,
 		)
 
-	@app_commands.command(name="sticker-set", description="Change an existing sticker trigger.")
+	@app_commands.command(name="sticker-set", description="Update a sticker trigger.")
 	@app_commands.describe(
-		sticker_trigger_id="Sticker trigger ID shown by /ab respond list.",
-		sticker_id="Replacement Discord sticker ID.",
-		chance="Replacement response chance, from 0 through 1.",
-		cooldown_seconds="Replacement cooldown in seconds.",
+		sticker_trigger_id="Sticker trigger ID.",
+		sticker_id="New sticker ID.",
+		chance="New chance from 0 to 1.",
+		cooldown_seconds="New cooldown in seconds.",
 	)
 	async def sticker_set(
 		self,
@@ -330,21 +344,37 @@ class RespondCog(
 			ephemeral=True,
 		)
 
-	@app_commands.command(name="response-set", description="Change the message sent by a response.")
+	@app_commands.command(name="response-set", description="Update a response.")
+	@app_commands.describe(
+		response_id="Response ID.",
+		response="New response text.",
+		delete_after_seconds="Delete delay; 0 keeps it.",
+	)
 	async def response_set(
 		self,
 		interaction: discord.Interaction,
 		response_id: app_commands.Range[int, 1],
-		response: app_commands.Range[str, 1, 2000],
+		response: app_commands.Range[str, 1, 2000] | None = None,
+		delete_after_seconds: app_commands.Range[int, 0, 31536000] | None = None,
 	):
 		if not await require_manager(interaction):
 			return
-		updated = db.update_auto_response(interaction.guild_id, response_id, response)
+		if response is None and delete_after_seconds is None:
+			await interaction.response.send_message(
+				"No response settings were changed.", ephemeral=True,
+			)
+			return
+		updated = db.update_auto_response(
+			interaction.guild_id,
+			response_id,
+			response,
+			delete_after_seconds,
+		)
 		await interaction.response.send_message(
 			f"Response `{response_id}` was {'updated' if updated else 'not found'}.", ephemeral=True,
 		)
 
-	@app_commands.command(name="remove", description="Remove a response and all of its triggers.")
+	@app_commands.command(name="remove", description="Remove a response.")
 	async def respond_remove(
 		self,
 		interaction: discord.Interaction,
@@ -357,7 +387,7 @@ class RespondCog(
 			f"Response `{response_id}` was {'removed' if removed else 'not found'}.", ephemeral=True,
 		)
 
-	@app_commands.command(name="list", description="List configured responses and triggers.")
+	@app_commands.command(name="list", description="List responses and triggers.")
 	async def respond_list(self, interaction: discord.Interaction):
 		if not await require_manager(interaction):
 			return

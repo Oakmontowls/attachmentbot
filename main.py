@@ -9,7 +9,9 @@ from config import TOKEN as CONFIG_TOKEN
 log = setup_logger()
 
 REQUIRED_EXTENSIONS = ("cogs.base", "cogs.activity", "cogs.timeouts")
-OPTIONAL_MODULES = ("ocr", "pressure", "territory", "recycle", "relay", "respond")
+OPTIONAL_MODULES = (
+	"ocr", "pressure", "territory", "recycle", "relay", "respond", "suffix",
+)
 
 intents = discord.Intents.default()
 intents.message_content = True

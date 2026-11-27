@@ -298,6 +298,8 @@ class BotDatabase:
 				response_id INTEGER PRIMARY KEY AUTOINCREMENT,
 				guild_id INTEGER NOT NULL,
 				response_text TEXT NOT NULL,
+				delete_after_seconds INTEGER NOT NULL DEFAULT 0
+					CHECK (delete_after_seconds >= 0),
 				created_by INTEGER NOT NULL,
 				created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
 				FOREIGN KEY (guild_id) REFERENCES guild_settings(guild_id) ON DELETE CASCADE
@@ -332,6 +334,33 @@ class BotDatabase:
 				UNIQUE (response_id, sticker_id),
 				FOREIGN KEY (response_id) REFERENCES auto_responses(response_id) ON DELETE CASCADE
 			);
+
+			CREATE TABLE IF NOT EXISTS suffix_settings (
+				guild_id INTEGER PRIMARY KEY,
+				enabled INTEGER NOT NULL DEFAULT 0,
+				updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+				FOREIGN KEY (guild_id) REFERENCES guild_settings(guild_id) ON DELETE CASCADE
+			);
+
+			CREATE TABLE IF NOT EXISTS suffix_rules (
+				rule_id INTEGER PRIMARY KEY AUTOINCREMENT,
+				guild_id INTEGER NOT NULL,
+				suffix TEXT NOT NULL,
+				role_id INTEGER NOT NULL,
+				created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+				UNIQUE (guild_id, role_id),
+				FOREIGN KEY (guild_id) REFERENCES guild_settings(guild_id) ON DELETE CASCADE
+			);
+
+			CREATE TABLE IF NOT EXISTS suffix_member_state (
+				guild_id INTEGER NOT NULL,
+				user_id INTEGER NOT NULL,
+				base_nickname TEXT,
+				managed_nickname TEXT NOT NULL,
+				applied_suffix TEXT NOT NULL,
+				PRIMARY KEY (guild_id, user_id),
+				FOREIGN KEY (guild_id) REFERENCES guild_settings(guild_id) ON DELETE CASCADE
+			);
 			"""
 		)
 		self.add_missing_guild_columns()
@@ -342,6 +371,7 @@ class BotDatabase:
 		self.add_missing_pressure_columns()
 		self.add_missing_territory_columns()
 		self.add_missing_recycle_columns()
+		self.add_missing_respond_columns()
 		self.conn.commit()
 
 	def add_missing_guild_columns(self):
@@ -482,6 +512,15 @@ class BotDatabase:
 				self.conn.execute(f"DELETE FROM {table}")
 			self.conn.execute("UPDATE recycle_settings SET checkpoint_message_id = NULL")
 
+	def add_missing_respond_columns(self):
+		rows = self.conn.execute("PRAGMA table_info(auto_responses)").fetchall()
+		existing = {row["name"] for row in rows}
+		if "delete_after_seconds" not in existing:
+			self.conn.execute(
+				"ALTER TABLE auto_responses ADD COLUMN "
+				"delete_after_seconds INTEGER NOT NULL DEFAULT 0"
+			)
+
 	def get_metadata(self, key: str) -> Optional[str]:
 		row = self.conn.execute(
 			"SELECT value FROM schema_metadata WHERE key = ?",
@@ -576,6 +615,10 @@ class BotDatabase:
 		)
 		self.conn.execute(
 			"INSERT OR IGNORE INTO respond_settings (guild_id) VALUES (?)",
+			(guild_id,),
+		)
+		self.conn.execute(
+			"INSERT OR IGNORE INTO suffix_settings (guild_id) VALUES (?)",
 			(guild_id,),
 		)
 		self.conn.execute(
@@ -694,6 +737,7 @@ class BotDatabase:
 			"recycle": self.get_recycle_settings(guild_id),
 			"relay": self.get_relay_settings(guild_id),
 			"respond": self.get_respond_settings(guild_id),
+			"suffix": self.get_suffix_settings(guild_id),
 		}
 
 	def get_shared_settings(self, guild_id: int) -> Optional[dict]:
@@ -1100,25 +1144,48 @@ class BotDatabase:
 		)
 		self.conn.commit()
 
-	def add_auto_response(self, guild_id: int, response_text: str, created_by: int) -> int:
+	def add_auto_response(
+		self,
+		guild_id: int,
+		response_text: str,
+		created_by: int,
+		delete_after_seconds: int = 0,
+	) -> int:
+		if delete_after_seconds < 0:
+			raise ValueError("Response delete duration cannot be negative.")
 		self.ensure_guild(guild_id)
 		result = self.conn.execute(
 			"""
-			INSERT INTO auto_responses (guild_id, response_text, created_by)
-			VALUES (?, ?, ?)
+			INSERT INTO auto_responses (
+				guild_id, response_text, delete_after_seconds, created_by
+			) VALUES (?, ?, ?, ?)
 			""",
-			(guild_id, response_text, created_by),
+			(guild_id, response_text, delete_after_seconds, created_by),
 		)
 		self.conn.commit()
 		return result.lastrowid
 
-	def update_auto_response(self, guild_id: int, response_id: int, response_text: str) -> bool:
+	def update_auto_response(
+		self,
+		guild_id: int,
+		response_id: int,
+		response_text: Optional[str] = None,
+		delete_after_seconds: Optional[int] = None,
+	) -> bool:
+		if delete_after_seconds is not None and delete_after_seconds < 0:
+			raise ValueError("Response delete duration cannot be negative.")
+		updates = {}
+		if response_text is not None:
+			updates["response_text"] = response_text
+		if delete_after_seconds is not None:
+			updates["delete_after_seconds"] = delete_after_seconds
+		if not updates:
+			return False
+		assignments = ", ".join(f"{key} = ?" for key in updates)
 		result = self.conn.execute(
-			"""
-			UPDATE auto_responses SET response_text = ?
-			WHERE guild_id = ? AND response_id = ?
-			""",
-			(response_text, guild_id, response_id),
+			f"UPDATE auto_responses SET {assignments} "
+			"WHERE guild_id = ? AND response_id = ?",
+			[*updates.values(), guild_id, response_id],
 		)
 		self.conn.commit()
 		return result.rowcount > 0
@@ -1134,7 +1201,8 @@ class BotDatabase:
 	def get_auto_responses(self, guild_id: int) -> list[dict]:
 		response_rows = self.conn.execute(
 			"""
-			SELECT response_id, response_text, created_by, created_at
+			SELECT response_id, response_text, delete_after_seconds,
+				created_by, created_at
 			FROM auto_responses WHERE guild_id = ? ORDER BY response_id
 			""",
 			(guild_id,),
@@ -1250,7 +1318,7 @@ class BotDatabase:
 			"""
 			SELECT t.trigger_id, t.trigger_text, t.is_regex, t.response_chance,
 				t.cooldown_seconds, t.last_responded_at,
-				r.response_id, r.response_text
+				r.response_id, r.response_text, r.delete_after_seconds
 			FROM auto_response_triggers t
 			JOIN auto_responses r ON r.response_id = t.response_id
 			JOIN respond_settings s ON s.guild_id = r.guild_id
@@ -1356,7 +1424,7 @@ class BotDatabase:
 			"""
 			SELECT t.sticker_trigger_id, t.sticker_id, t.response_chance,
 				t.cooldown_seconds, t.last_responded_at,
-				r.response_id, r.response_text
+				r.response_id, r.response_text, r.delete_after_seconds
 			FROM auto_response_sticker_triggers t
 			JOIN auto_responses r ON r.response_id = t.response_id
 			JOIN respond_settings s ON s.guild_id = r.guild_id
@@ -1386,6 +1454,155 @@ class BotDatabase:
 		)
 		self.conn.commit()
 		return result.rowcount > 0
+
+	def get_suffix_settings(self, guild_id: int) -> dict:
+		self.ensure_guild(guild_id)
+		row = self.conn.execute(
+			"SELECT enabled FROM suffix_settings WHERE guild_id = ?",
+			(guild_id,),
+		).fetchone()
+		return {
+			"enabled": bool(row["enabled"]),
+			"rules": self.get_suffix_rules(guild_id),
+		}
+
+	def set_suffix_enabled(self, guild_id: int, enabled: bool):
+		self.ensure_guild(guild_id)
+		self.conn.execute(
+			"""
+			UPDATE suffix_settings
+			SET enabled = ?, updated_at = CURRENT_TIMESTAMP
+			WHERE guild_id = ?
+			""",
+			(int(bool(enabled)), guild_id),
+		)
+		self.conn.commit()
+
+	def _validate_suffix(self, suffix: str) -> str:
+		suffix = suffix.strip()
+		if not suffix:
+			raise ValueError("Suffix cannot be empty.")
+		if len(suffix) > 30:
+			raise ValueError("Suffix cannot exceed 30 characters.")
+		return suffix
+
+	def add_suffix_role_rule(self, guild_id: int, role_id: int, suffix: str) -> int:
+		self.ensure_guild(guild_id)
+		suffix = self._validate_suffix(suffix)
+		try:
+			result = self.conn.execute(
+				"""
+				INSERT INTO suffix_rules (guild_id, suffix, role_id)
+				VALUES (?, ?, ?)
+				""",
+				(guild_id, suffix, role_id),
+			)
+		except sqlite3.IntegrityError as exc:
+			raise ValueError("That role already has a suffix rule.") from exc
+		self.conn.commit()
+		return result.lastrowid
+
+	def set_suffix_role_rule(self, guild_id: int, role_id: int, suffix: str) -> int:
+		self.ensure_guild(guild_id)
+		suffix = self._validate_suffix(suffix)
+		row = self.conn.execute(
+			"SELECT rule_id FROM suffix_rules WHERE guild_id = ? AND role_id = ?",
+			(guild_id, role_id),
+		).fetchone()
+		if row:
+			self.conn.execute(
+				"UPDATE suffix_rules SET suffix = ? WHERE rule_id = ?",
+				(suffix, row["rule_id"]),
+			)
+			self.conn.commit()
+			return row["rule_id"]
+		return self.add_suffix_role_rule(guild_id, role_id, suffix)
+
+	def get_suffix_rules(self, guild_id: int) -> list[dict]:
+		rows = self.conn.execute(
+			"""
+			SELECT rule_id, guild_id, suffix, role_id, created_at
+			FROM suffix_rules WHERE guild_id = ? ORDER BY rule_id
+			""",
+			(guild_id,),
+		).fetchall()
+		return [dict(row) for row in rows]
+
+	def get_suffix_rule(self, guild_id: int, rule_id: int) -> Optional[dict]:
+		row = self.conn.execute(
+			"""
+			SELECT rule_id, guild_id, suffix, role_id, created_at
+			FROM suffix_rules WHERE guild_id = ? AND rule_id = ?
+			""",
+			(guild_id, rule_id),
+		).fetchone()
+		return dict(row) if row else None
+
+	def remove_suffix_rule(self, guild_id: int, rule_id: int) -> bool:
+		result = self.conn.execute(
+			"DELETE FROM suffix_rules WHERE guild_id = ? AND rule_id = ?",
+			(guild_id, rule_id),
+		)
+		self.conn.commit()
+		return result.rowcount > 0
+
+	def remove_suffix_role_rule(self, guild_id: int, role_id: int) -> bool:
+		result = self.conn.execute(
+			"DELETE FROM suffix_rules WHERE guild_id = ? AND role_id = ?",
+			(guild_id, role_id),
+		)
+		self.conn.commit()
+		return result.rowcount > 0
+
+	def get_suffix_member_state(self, guild_id: int, user_id: int) -> Optional[dict]:
+		row = self.conn.execute(
+			"""
+			SELECT guild_id, user_id, base_nickname, managed_nickname, applied_suffix
+			FROM suffix_member_state WHERE guild_id = ? AND user_id = ?
+			""",
+			(guild_id, user_id),
+		).fetchone()
+		return dict(row) if row else None
+
+	def set_suffix_member_state(
+		self,
+		guild_id: int,
+		user_id: int,
+		base_nickname: Optional[str],
+		managed_nickname: str,
+		applied_suffix: str,
+	):
+		self.ensure_guild(guild_id)
+		self.conn.execute(
+			"""
+			INSERT INTO suffix_member_state (
+				guild_id, user_id, base_nickname, managed_nickname, applied_suffix
+			) VALUES (?, ?, ?, ?, ?)
+			ON CONFLICT(guild_id, user_id) DO UPDATE SET
+				base_nickname = excluded.base_nickname,
+				managed_nickname = excluded.managed_nickname,
+				applied_suffix = excluded.applied_suffix
+			""",
+			(guild_id, user_id, base_nickname, managed_nickname, applied_suffix),
+		)
+		self.conn.commit()
+
+	def remove_suffix_member_state(self, guild_id: int, user_id: int):
+		self.conn.execute(
+			"DELETE FROM suffix_member_state WHERE guild_id = ? AND user_id = ?",
+			(guild_id, user_id),
+		)
+		self.conn.commit()
+
+	def get_suffix_member_states(self, guild_id: int) -> list[dict]:
+		rows = self.conn.execute(
+			"""
+			SELECT guild_id, user_id, base_nickname, managed_nickname, applied_suffix
+			FROM suffix_member_state WHERE guild_id = ? ORDER BY user_id
+			""",
+			(guild_id,),
+		).fetchall()
+		return [dict(row) for row in rows]
 
 	def get_territory_settings(self, guild_id: int) -> dict:
 		self.ensure_guild(guild_id)

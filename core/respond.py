@@ -1,3 +1,4 @@
+import asyncio
 import random
 import re
 import time
@@ -15,6 +16,7 @@ class RespondService:
 	def __init__(self):
 		self.bot = None
 		self._regex_cache = {}
+		self._delete_tasks = set()
 
 	def start(self, bot):
 		self.bot = bot
@@ -22,6 +24,31 @@ class RespondService:
 	def stop(self):
 		self.bot = None
 		self._regex_cache.clear()
+		for task in self._delete_tasks:
+			task.cancel()
+		self._delete_tasks.clear()
+
+	async def _delete_response_later(
+		self,
+		response_message: discord.Message,
+		delay: int,
+	):
+		await asyncio.sleep(delay)
+		try:
+			await response_message.delete()
+		except discord.NotFound:
+			return
+		except discord.DiscordException as exc:
+			log.info(
+				f"[RESPOND DELETE ERROR] message={response_message.id} error={exc}"
+			)
+
+	def _schedule_delete(self, response_message: discord.Message, delay: int):
+		if delay <= 0:
+			return
+		task = asyncio.create_task(self._delete_response_later(response_message, delay))
+		self._delete_tasks.add(task)
+		task.add_done_callback(self._delete_tasks.discard)
 
 	def _matches(self, trigger: dict, content: str) -> bool:
 		if not trigger["is_regex"]:
@@ -61,7 +88,7 @@ class RespondService:
 			return
 
 		try:
-			await message.channel.send(
+			response_message = await message.channel.send(
 				trigger["response_text"],
 				allowed_mentions=NO_MENTIONS,
 			)
@@ -72,6 +99,10 @@ class RespondService:
 			)
 			return
 
+		self._schedule_delete(
+			response_message,
+			trigger.get("delete_after_seconds", 0),
+		)
 		responded.add(response_id)
 		log.info(
 			f"[RESPOND SENT] guild={message.guild.id} kind={trigger_kind} "

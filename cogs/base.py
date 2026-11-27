@@ -154,6 +154,18 @@ class AttachmentBotBaseCog(
 				inline=False,
 			)
 
+		if self.bot.get_cog("SuffixCog"):
+			loaded.append("Suffix")
+			suffix = config["suffix"]
+			embed.add_field(
+				name="Role Suffixes",
+				value=(
+					f"Enabled: {suffix['enabled']}\n"
+					f"Configured rules: {len(suffix['rules'])}"
+				),
+				inline=False,
+			)
+
 		embed.add_field(name="Loaded Modules", value=", ".join(loaded) or "None", inline=False)
 		await interaction.response.send_message(embed=embed, ephemeral=True)
 
