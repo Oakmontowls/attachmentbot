@@ -13,6 +13,10 @@ from core.ocr_moderation import OcrModerationReviewView, ocr_moderation
 from core.permissions import require_manager
 from core.queue_worker import MESSAGE_QUEUE, start_worker
 from core.responses import send_json_chunks
+from utils.ocr_images import EmbeddedImage, embedded_images, image_key, message_images
+
+
+RECENT_SCAN_LIMIT = 10_000
 
 
 class OcrCog(
@@ -23,6 +27,7 @@ class OcrCog(
 	def __init__(self, bot):
 		self.bot = bot
 		self.worker = None
+		self.recent_scans = {}
 
 	async def cog_load(self):
 		ocr_moderation.start(self.bot)
@@ -37,6 +42,44 @@ class OcrCog(
 
 	@commands.Cog.listener()
 	async def on_message(self, message: discord.Message):
+		await self.queue_eligible_message(message)
+
+	@commands.Cog.listener()
+	async def on_message_edit(self, before: discord.Message, after: discord.Message):
+		previous_images = {image_key(image) for image in message_images(before)}
+		if any(image_key(image) not in previous_images for image in message_images(after)):
+			await self.queue_eligible_message(after)
+
+	@commands.Cog.listener()
+	async def on_raw_message_edit(self, payload: discord.RawMessageUpdateEvent):
+		if payload.cached_message is not None or payload.guild_id is None:
+			return
+		has_image_attachment = payload.data.get("edited_timestamp") and any(
+			(attachment.get("content_type") or "").startswith("image/")
+			for attachment in payload.data.get("attachments", ())
+		)
+		has_embed_image = embedded_images([
+			discord.Embed.from_dict(embed) for embed in payload.data.get("embeds", ())
+		])
+		if not has_image_attachment and not has_embed_image:
+			return
+
+		config = db.get_ocr_settings(payload.guild_id)
+		if not config or not config["enabled"] or payload.channel_id in config["channel_blacklist"]:
+			return
+
+		channel = self.bot.get_channel(payload.channel_id)
+		if channel is None:
+			channel = self.bot.get_partial_messageable(payload.channel_id, guild_id=payload.guild_id)
+		try:
+			message = await channel.fetch_message(payload.message_id)
+		except discord.HTTPException as exc:
+			log.info(f"[OCR EDIT FETCH ERROR] message={payload.message_id} error={exc}")
+			return
+
+		await self.queue_eligible_message(message)
+
+	async def queue_eligible_message(self, message: discord.Message):
 		if message.author.bot or not message.guild:
 			return
 		config = db.get_ocr_settings(message.guild.id)
@@ -44,10 +87,7 @@ class OcrCog(
 			return
 		if message.channel.id in config["channel_blacklist"]:
 			return
-		images = [
-			attachment for attachment in message.attachments
-			if attachment.content_type and attachment.content_type.startswith("image/")
-		]
+		images = message_images(message)
 		previous_count = message_activity.count_before(
 			message,
 			config["single_image_lookback_days"],
@@ -58,8 +98,17 @@ class OcrCog(
 			and previous_count is not None
 			and previous_count < config["single_image_max_messages"]
 		)
-		if len(images) < 2 and not scan_single_image:
+		if len(images) < 2 and not scan_single_image and not any(
+			isinstance(image, EmbeddedImage) for image in images
+		):
 			return
+		keys = frozenset(image_key(image) for image in images)
+		if keys == self.recent_scans.get(message.id):
+			return
+		self.recent_scans.pop(message.id, None)
+		self.recent_scans[message.id] = keys
+		if len(self.recent_scans) > RECENT_SCAN_LIMIT:
+			del self.recent_scans[next(iter(self.recent_scans))]
 		await MESSAGE_QUEUE.put(message)
 		log.info(f"[QUEUE] message={message.id} author={message.author}")
 

@@ -6,6 +6,7 @@ from discord.ext import commands
 
 from core.database import db
 from core.feature_cog import attach_feature_cog, detach_feature_cog
+from core.logger import log
 from core.permissions import require_manager
 from core.pressure import pressure_moderator
 from core.responses import send_json_chunks
@@ -24,13 +25,42 @@ class PressureCog(
 
 	@commands.Cog.listener()
 	async def on_message(self, message: discord.Message):
+		await self.process_message(message)
+
+	@commands.Cog.listener()
+	async def on_message_edit(self, before: discord.Message, after: discord.Message):
+		if after.edited_at is not None and after.edited_at != before.edited_at:
+			await self.process_message(after, edited=True)
+
+	@commands.Cog.listener()
+	async def on_raw_message_edit(self, payload: discord.RawMessageUpdateEvent):
+		if payload.cached_message is not None or payload.guild_id is None:
+			return
+		if payload.message_id not in pressure_moderator.message_scores:
+			return
+		if not payload.data.get("edited_timestamp") or not {"content", "attachments"} & payload.data.keys():
+			return
+
+		channel = self.bot.get_channel(payload.channel_id)
+		if channel is None:
+			channel = self.bot.get_partial_messageable(payload.channel_id, guild_id=payload.guild_id)
+		try:
+			message = await channel.fetch_message(payload.message_id)
+		except (discord.NotFound, discord.Forbidden):
+			return
+		except discord.HTTPException as exc:
+			log.info(f"[PRESSURE EDIT FETCH ERROR] message={payload.message_id} error={exc}")
+			return
+		await self.process_message(message, edited=True)
+
+	async def process_message(self, message: discord.Message, *, edited: bool = False):
 		if message.author.bot or not message.guild:
 			return
 		shared = db.get_shared_settings(message.guild.id)
 		if not shared:
 			return
 		config = {**shared, "pressure": db.get_pressure_settings(message.guild.id)}
-		await pressure_moderator.process_message(self.bot, message, config)
+		await pressure_moderator.process_message(self.bot, message, config, edited=edited)
 
 	@app_commands.command(name="status", description="Show pressure moderation settings.")
 	async def pressure_status(self, interaction: discord.Interaction):

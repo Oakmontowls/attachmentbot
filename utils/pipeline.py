@@ -1,7 +1,10 @@
+import aiohttp
 import discord
+from PIL import Image
 from utils.ocr import run_ocr
 from utils.hashing import phash_bytes
 from utils.keywords import score
+from utils.ocr_images import EmbeddedImage, message_images
 import asyncio
 from datetime import datetime
 from io import BytesIO
@@ -11,10 +14,28 @@ from core.database import db, FEATURE_OCR_DELETE_MESSAGE, FEATURE_OCR_GIVE_ROLE
 from core.ocr_moderation import ocr_moderation
 
 MAX_LOG_FILES = 10
+MAX_EMBED_IMAGE_BYTES = 10 * 1024 * 1024
 DETECTED_IMAGES_DIR = Path("detected images")
 
 
-async def download_image(attachment: discord.Attachment):
+async def download_image(attachment: discord.Attachment | EmbeddedImage):
+	if isinstance(attachment, EmbeddedImage):
+		try:
+			timeout = aiohttp.ClientTimeout(total=10)
+			async with aiohttp.ClientSession(timeout=timeout) as session:
+				async with session.get(attachment.url, allow_redirects=False) as response:
+					if response.status != 200 or not response.content_type.startswith("image/"):
+						return None
+					data = bytearray()
+					async for chunk in response.content.iter_chunked(64 * 1024):
+						data.extend(chunk)
+						if len(data) > MAX_EMBED_IMAGE_BYTES:
+							return None
+					return bytes(data)
+		except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+			log.info(f"[EMBED IMAGE DOWNLOAD ERROR] {type(exc).__name__}")
+			return None
+
 	try:
 		return await attachment.read(use_cached=True)
 	except discord.DiscordException as exc:
@@ -24,7 +45,7 @@ async def download_image(attachment: discord.Attachment):
 		return None
 
 
-def log_filename(index: int, attachment: discord.Attachment) -> str:
+def log_filename(index: int, attachment: discord.Attachment | EmbeddedImage) -> str:
 	filename = attachment.filename or f"image_{index + 1}.png"
 	filename = "".join(char if char.isalnum() or char in "._-" else "_" for char in filename)
 	return f"{index + 1}_{filename}"
@@ -32,7 +53,7 @@ def log_filename(index: int, attachment: discord.Attachment) -> str:
 
 def save_detected_images(
 	message: discord.Message,
-	image_attachments: list[discord.Attachment],
+	image_attachments: list[discord.Attachment | EmbeddedImage],
 	downloaded_images: dict[int, bytes],
 ) -> Path:
 	timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -71,25 +92,20 @@ async def process_message_pipeline(bot, message: discord.Message):
 
 	loop = asyncio.get_running_loop()
 
-	image_attachments = [
-		att for att in message.attachments
-		if att.content_type and att.content_type.startswith("image/")
-	]
+	image_attachments = message_images(message)
 
 	for idx, att in enumerate(image_attachments):
 
 		image_bytes = await download_image(att)
 		if not image_bytes:
 			continue
+		try:
+			ph = phash_bytes(image_bytes)
+			text = await loop.run_in_executor(None, run_ocr, image_bytes)
+		except (OSError, Image.DecompressionBombError) as exc:
+			log.info(f"[IMAGE DECODE ERROR] message={message.id} image={idx} error={exc}")
+			continue
 		downloaded_images[idx] = image_bytes
-
-		ph = phash_bytes(image_bytes)
-
-		text = await loop.run_in_executor(
-			None,
-			run_ocr,
-			image_bytes
-		)
 
 		score_value, hits = score(text, keywords)
 

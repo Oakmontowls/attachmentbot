@@ -7,6 +7,8 @@ AttachmentBot is a Discord moderation bot focused on detecting image-based scam 
 ### OCR image scanning
 
 - Scans messages containing two or more image attachments.
+- Also checks messages edited to add image attachments, using the same scan rules.
+- Scans images and thumbnails in Discord link previews, including previews that appear after an edit. A single preview image qualifies for scanning.
 - Can also scan single-image messages from low-activity users.
 - Uses Tesseract OCR to extract text from images.
 - Scores detected text against configurable keywords and aliases.
@@ -26,6 +28,7 @@ AttachmentBot is a Discord moderation bot focused on detecting image-based scam 
 - Tracks pressure separately for each member and channel.
 - Adds separately configurable pressure for the first image and each additional image, along with mentions, links, repeated messages, line breaks, solo emotes, GIFs, and banned words.
 - Gradually reduces pressure over time.
+- Rescores edits to recently tracked messages and adds only the increase above the highest score already charged for that message.
 - Supports a global threshold and per-channel threshold overrides, including forum channels and their threads.
 - Can delete messages posted at or above the threshold.
 - Can temporarily assign the timeout role and remove it after a configurable duration.

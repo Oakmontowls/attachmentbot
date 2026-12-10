@@ -14,6 +14,7 @@ URL_PATTERN = re.compile(r"https?://|discord\.gg/|www\.", re.IGNORECASE)
 CUSTOM_EMOTE_PATTERN = re.compile(r"^<a?:[A-Za-z0-9_]{2,32}:\d{15,25}>$")
 GIF_URL_PATTERN = re.compile(r"\.gif(?:\?|$)", re.IGNORECASE)
 OWO_PATTERN = re.compile(r"^owo$", re.IGNORECASE)
+MESSAGE_SCORE_LIMIT = 10_000
 
 
 @dataclass
@@ -26,6 +27,7 @@ class PressureState:
 class PressureModerator:
 	def __init__(self):
 		self.user_states: dict[tuple[int, int, int], PressureState] = {}
+		self.message_scores: dict[int, tuple[int, str, float]] = {}
 
 	def reset_user(self, guild_id: int, user_id: int):
 		for key in list(self.user_states):
@@ -189,7 +191,13 @@ class PressureModerator:
 
 		return 0.0
 
-	def calculate_increment(self, message: discord.Message, settings: dict, state: PressureState) -> tuple[int, list[str]]:
+	def calculate_increment(
+		self,
+		message: discord.Message,
+		settings: dict,
+		previous_content: str,
+		new_member_value: float,
+	) -> tuple[int, list[str]]:
 		increment = settings["base_pressure"]
 		reasons = [f"message +{settings['base_pressure']}"]
 
@@ -252,32 +260,51 @@ class PressureModerator:
 			reasons.append(f"link +{value}")
 
 		normalized = self.normalize_content(message.content or "")
-		if normalized and normalized == state.last_content:
+		if normalized and normalized == previous_content:
 			value = settings["duplicate_pressure"]
 			increment += value
 			reasons.append(f"duplicate +{value}")
 
-		new_member_value = self.new_member_multiplier(message, settings)
 		if new_member_value:
 			increment += new_member_value
 			reasons.append(f"new member +{new_member_value}")
 
-		state.last_content = normalized
 		return increment, reasons
 
-	async def process_message(self, bot, message: discord.Message, config: dict) -> bool:
+	async def process_message(self, bot, message: discord.Message, config: dict, *, edited: bool = False) -> bool:
 		settings = config.get("pressure") or db.get_pressure_settings(message.guild.id)
 		if not settings["enabled"]:
 			return False
 
 		now = time.monotonic()
 		key = (message.guild.id, message.channel.id, message.author.id)
+		if edited:
+			saved = self.message_scores.get(message.id)
+			if saved is None:
+				return False
+			previous_score, previous_content, new_member_value = saved
+			score, reasons = self.calculate_increment(message, settings, previous_content, new_member_value)
+			increment = score - previous_score
+			if increment <= 0:
+				return False
+			reasons.insert(0, f"edit +{increment} ({previous_score} to {score})")
+		else:
+			state = self.user_states.get(key)
+			previous_content = state.last_content if state else ""
+			new_member_value = self.new_member_multiplier(message, settings)
+			score, reasons = self.calculate_increment(message, settings, previous_content, new_member_value)
+			increment = score
+
+		self.message_scores[message.id] = (score, previous_content, new_member_value)
+		if len(self.message_scores) > MESSAGE_SCORE_LIMIT:
+			del self.message_scores[next(iter(self.message_scores))]
 		state = self.user_states.setdefault(key, PressureState(last_seen=now))
+		if not edited:
+			state.last_content = self.normalize_content(message.content or "")
 
 		state.pressure = self.decayed_pressure(state, settings, now)
 		threshold = self.threshold_for_message(message, settings)
 		already_over_threshold = state.pressure >= threshold
-		increment, reasons = self.calculate_increment(message, settings, state)
 		state.pressure += increment
 		state.last_seen = now
 
