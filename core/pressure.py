@@ -287,7 +287,7 @@ class PressureModerator:
 		author = sender or message.author
 		content = message.content or ""
 		if sender:
-			content = content.removesuffix(f"\nSent by {sender.mention}")
+			content = content.removesuffix(f"\n-# Sent by {sender.mention}")
 		key = (message.guild.id, message.channel.id, author.id)
 		if edited:
 			saved = self.message_scores.get(message.id)

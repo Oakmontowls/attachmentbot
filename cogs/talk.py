@@ -31,7 +31,7 @@ class TalkCog(commands.Cog):
 			await interaction.response.send_message("Enter text in a channel that supports messages.", ephemeral=True)
 			return
 
-		attribution = f"\nSent by {sender.mention}"
+		attribution = f"\n-# Sent by {sender.mention}"
 		max_length = 2000 - len(attribution)
 		if len(message) > max_length:
 			await interaction.response.send_message(
