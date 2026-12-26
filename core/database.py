@@ -19,6 +19,7 @@ FEATURE_OCR_GIVE_ROLE = "ocr_give_role"
 FEATURE_OCR_DELETE_MESSAGE = "ocr_delete_message"
 MODERATION_PERMISSION_OCR_REVIEW = "ocr_review"
 MODERATION_PERMISSION_NAMELESS = "nameless"
+MODERATION_PERMISSION_TALK = "talk"
 DEFAULT_MODERATION_PERMISSION_LEVEL = 1
 
 class BotDatabase:
@@ -427,6 +428,7 @@ class BotDatabase:
 		for feature in (
 			MODERATION_PERMISSION_OCR_REVIEW,
 			MODERATION_PERMISSION_NAMELESS,
+			MODERATION_PERMISSION_TALK,
 		):
 			self.conn.execute(
 				"""
@@ -628,6 +630,7 @@ class BotDatabase:
 		for feature in (
 			MODERATION_PERMISSION_OCR_REVIEW,
 			MODERATION_PERMISSION_NAMELESS,
+			MODERATION_PERMISSION_TALK,
 		):
 			self.conn.execute(
 				"""
@@ -1988,6 +1991,7 @@ class BotDatabase:
 		if feature not in {
 			MODERATION_PERMISSION_OCR_REVIEW,
 			MODERATION_PERMISSION_NAMELESS,
+			MODERATION_PERMISSION_TALK,
 		}:
 			raise ValueError("Unknown moderation permission feature.")
 		self.ensure_guild(guild_id)

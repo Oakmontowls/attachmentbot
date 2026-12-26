@@ -8,6 +8,7 @@ from core.database import (
 	FEATURE_OCR_GIVE_ROLE,
 	MODERATION_PERMISSION_NAMELESS,
 	MODERATION_PERMISSION_OCR_REVIEW,
+	MODERATION_PERMISSION_TALK,
 )
 from core.permissions import require_admin, require_manager
 
@@ -52,7 +53,8 @@ class AttachmentBotBaseCog(
 			name="Moderation Permission Requirements",
 			value=(
 				f"OCR review: Level {permission_levels[MODERATION_PERMISSION_OCR_REVIEW]}\n"
-				f"/nameless: Level {permission_levels[MODERATION_PERMISSION_NAMELESS]}"
+				f"/nameless: Level {permission_levels[MODERATION_PERMISSION_NAMELESS]}\n"
+				f"/talk: Level {permission_levels[MODERATION_PERMISSION_TALK]}"
 			),
 			inline=False,
 		)
@@ -226,6 +228,7 @@ class AttachmentBotBaseCog(
 	@app_commands.choices(feature=[
 		app_commands.Choice(name="OCR review moderation", value=MODERATION_PERMISSION_OCR_REVIEW),
 		app_commands.Choice(name="/nameless", value=MODERATION_PERMISSION_NAMELESS),
+		app_commands.Choice(name="/talk", value=MODERATION_PERMISSION_TALK),
 	])
 	async def set_permission_level(
 		self,
@@ -238,7 +241,11 @@ class AttachmentBotBaseCog(
 		db.set_moderation_permission_level(
 			interaction.guild_id, feature, permission_level,
 		)
-		label = "OCR review moderation" if feature == MODERATION_PERMISSION_OCR_REVIEW else "/nameless"
+		label = {
+			MODERATION_PERMISSION_OCR_REVIEW: "OCR review moderation",
+			MODERATION_PERMISSION_NAMELESS: "/nameless",
+			MODERATION_PERMISSION_TALK: "/talk",
+		}[feature]
 		await interaction.response.send_message(
 			f"{label} now requires moderator permission level {permission_level} "
 			"or a lower-numbered level.",

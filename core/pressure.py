@@ -177,11 +177,11 @@ class PressureModerator:
 			log.info(f"[PRESSURE REGEX ERROR] {exc}")
 			return []
 
-	def new_member_multiplier(self, message: discord.Message, settings: dict) -> float:
-		if not isinstance(message.author, discord.Member) or not message.author.joined_at:
+	def new_member_multiplier(self, author: discord.Member, settings: dict) -> float:
+		if not isinstance(author, discord.Member) or not author.joined_at:
 			return 0.0
 
-		joined_at = message.author.joined_at
+		joined_at = author.joined_at
 		if joined_at.tzinfo is None:
 			joined_at = joined_at.replace(tzinfo=timezone.utc)
 
@@ -197,6 +197,7 @@ class PressureModerator:
 		settings: dict,
 		previous_content: str,
 		new_member_value: float,
+		*, attribution_embed: bool = False,
 	) -> tuple[int, list[str]]:
 		increment = settings["base_pressure"]
 		reasons = [f"message +{settings['base_pressure']}"]
@@ -226,8 +227,9 @@ class PressureModerator:
 			increment += value
 			reasons.append(f"gifs +{value}")
 
-		if message.embeds:
-			value = len(message.embeds) * settings["embed_pressure"]
+		embed_count = len(message.embeds) - int(attribution_embed)
+		if embed_count > 0:
+			value = embed_count * settings["embed_pressure"]
 			increment += value
 			reasons.append(f"embeds +{value}")
 
@@ -271,13 +273,17 @@ class PressureModerator:
 
 		return increment, reasons
 
-	async def process_message(self, bot, message: discord.Message, config: dict, *, edited: bool = False) -> bool:
+	async def process_message(
+		self, bot, message: discord.Message, config: dict, *,
+		edited: bool = False, sender: discord.Member | None = None,
+	) -> bool:
 		settings = config.get("pressure") or db.get_pressure_settings(message.guild.id)
 		if not settings["enabled"]:
 			return False
 
 		now = time.monotonic()
-		key = (message.guild.id, message.channel.id, message.author.id)
+		author = sender or message.author
+		key = (message.guild.id, message.channel.id, author.id)
 		if edited:
 			saved = self.message_scores.get(message.id)
 			if saved is None:
@@ -291,8 +297,10 @@ class PressureModerator:
 		else:
 			state = self.user_states.get(key)
 			previous_content = state.last_content if state else ""
-			new_member_value = self.new_member_multiplier(message, settings)
-			score, reasons = self.calculate_increment(message, settings, previous_content, new_member_value)
+			new_member_value = self.new_member_multiplier(author, settings)
+			score, reasons = self.calculate_increment(
+				message, settings, previous_content, new_member_value, attribution_embed=sender is not None,
+			)
 			increment = score
 
 		self.message_scores[message.id] = (score, previous_content, new_member_value)
@@ -312,7 +320,7 @@ class PressureModerator:
 			return False
 
 		log.info(
-			f"[PRESSURE THRESHOLD] guild={message.guild.id} user={message.author.id} "
+			f"[PRESSURE THRESHOLD] guild={message.guild.id} user={author.id} "
 			f"pressure={round(state.pressure)}/{threshold} channel={message.channel.id} reasons={', '.join(reasons)}"
 		)
 
@@ -321,7 +329,7 @@ class PressureModerator:
 		if already_over_threshold:
 			reasons.insert(0, "already over threshold")
 
-		await self.take_action(bot, message, settings, threshold, state.pressure, reasons, config)
+		await self.take_action(bot, message, settings, threshold, state.pressure, reasons, config, author)
 
 		return True
 
@@ -342,6 +350,7 @@ class PressureModerator:
 		pressure: float,
 		reasons: list[str],
 		config: dict,
+		author: discord.Member,
 	):
 		role = message.guild.get_role(config["role_id"]) if config.get("role_id") else None
 		log_channel_id = settings.get("log_channel_id") or config.get("log_channel_id")
@@ -351,7 +360,7 @@ class PressureModerator:
 			if role:
 				try:
 					await assign_temporary_role(
-						message.author,
+						author,
 						role,
 						settings["role_duration_seconds"],
 						"Pressure moderation threshold reached",
@@ -366,7 +375,7 @@ class PressureModerator:
 				title="Pressure Moderation Triggered",
 				color=discord.Color.orange(),
 				description=(
-					f"User: {message.author.mention}\n"
+					f"User: {author.mention}\n"
 					f"Channel: {message.channel.mention}\n"
 					f"Message ID: {message.id}\n"
 					f"Pressure: {round(pressure)}/{threshold}"

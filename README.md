@@ -149,7 +149,8 @@ All commands begin with `/ab`.
 - `/ab manager` manages roles allowed to configure the bot.
 - `/ab timeout-role` selects the role used for moderation timeouts.
 - `/ab moderator-role` adds, updates, or removes moderator roles and their permission levels.
-- `/ab permission-level` sets the moderator permission level required for OCR review moderation or `/nameless`.
+- `/ab permission-level` sets the moderator permission level required for OCR review moderation, `/nameless`, or `/talk`.
+- `/talk message` posts through the bot with a “Sent by” mention. It defaults to level 1 and blocks members with a Discord timeout or the configured timeout role. When pressure moderation is active, the sender receives the message pressure without extra points for the attribution embed. Mentions do not send notifications.
 - `/ab timeoutlogchannel` selects the channel used for manual timeout audit logs.
 - `/nameless` assigns the configured timeout role for a specified number of minutes or indefinitely.
 - `/ab ocr` contains OCR settings, keyword and alias management, channel blacklists, moderation actions, and single-image scanning settings.

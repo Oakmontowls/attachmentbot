@@ -53,14 +53,18 @@ class PressureCog(
 			return
 		await self.process_message(message, edited=True)
 
-	async def process_message(self, message: discord.Message, *, edited: bool = False):
-		if message.author.bot or not message.guild:
+	async def process_message(
+		self, message: discord.Message, *, edited: bool = False, sender: discord.Member | None = None,
+	):
+		if not message.guild or (sender is None and message.author.bot):
 			return
 		shared = db.get_shared_settings(message.guild.id)
 		if not shared:
 			return
 		config = {**shared, "pressure": db.get_pressure_settings(message.guild.id)}
-		await pressure_moderator.process_message(self.bot, message, config, edited=edited)
+		return await pressure_moderator.process_message(
+			self.bot, message, config, edited=edited, sender=sender,
+		)
 
 	@app_commands.command(name="status", description="Show pressure moderation settings.")
 	async def pressure_status(self, interaction: discord.Interaction):
