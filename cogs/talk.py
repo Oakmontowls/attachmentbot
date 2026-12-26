@@ -31,11 +31,18 @@ class TalkCog(commands.Cog):
 			await interaction.response.send_message("Enter text in a channel that supports messages.", ephemeral=True)
 			return
 
+		attribution = f"\nSent by {sender.mention}"
+		max_length = 2000 - len(attribution)
+		if len(message) > max_length:
+			await interaction.response.send_message(
+				f"Use at most {max_length} characters to leave room for your name.", ephemeral=True,
+			)
+			return
+
 		await interaction.response.defer(ephemeral=True, thinking=True)
 		try:
 			post = await channel.send(
-				content=message,
-				embed=discord.Embed(description=f"Sent by {sender.mention}"),
+				content=message + attribution,
 				allowed_mentions=discord.AllowedMentions.none(),
 			)
 		except discord.HTTPException as exc:

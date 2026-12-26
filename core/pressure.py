@@ -197,7 +197,7 @@ class PressureModerator:
 		settings: dict,
 		previous_content: str,
 		new_member_value: float,
-		*, attribution_embed: bool = False,
+		*, content: str, sender: discord.Member | None = None,
 	) -> tuple[int, list[str]]:
 		increment = settings["base_pressure"]
 		reasons = [f"message +{settings['base_pressure']}"]
@@ -220,48 +220,50 @@ class PressureModerator:
 			reasons.append(f"images +{value}")
 
 		gif_count = len(gif_attachments)
-		if GIF_URL_PATTERN.search(message.content or ""):
+		if GIF_URL_PATTERN.search(content):
 			gif_count += 1
 		if gif_count:
 			value = gif_count * settings["gif_pressure"]
 			increment += value
 			reasons.append(f"gifs +{value}")
 
-		embed_count = len(message.embeds) - int(attribution_embed)
+		embed_count = len(message.embeds)
 		if embed_count > 0:
 			value = embed_count * settings["embed_pressure"]
 			increment += value
 			reasons.append(f"embeds +{value}")
 
 		mentions = len(message.mentions) + len(message.role_mentions)
+		if sender and sender.mention not in content and f"<@!{sender.id}>" not in content:
+			mentions -= sum(member.id == sender.id for member in message.mentions)
 		if mentions:
 			value = mentions * settings["mention_pressure"]
 			increment += value
 			reasons.append(f"mentions +{value}")
 
-		line_count = (message.content or "").count("\n")
+		line_count = content.count("\n")
 		if line_count:
 			value = line_count * settings["line_pressure"]
 			increment += value
 			reasons.append(f"newlines +{value}")
 
-		if self.is_solo_emote(message.content or ""):
+		if self.is_solo_emote(content):
 			value = settings["solo_emote_pressure"]
 			increment += value
 			reasons.append(f"solo emote +{value}")
 
-		banned_hits = self.banned_word_hits(message.content or "", settings.get("banned_words", []))
+		banned_hits = self.banned_word_hits(content, settings.get("banned_words", []))
 		if banned_hits:
 			value = len(banned_hits) * settings["banned_word_pressure"]
 			increment += value
 			reasons.append(f"banned words +{value}: {', '.join(banned_hits[:5])}")
 
-		if URL_PATTERN.search(message.content or ""):
+		if URL_PATTERN.search(content):
 			value = settings["link_pressure"]
 			increment += value
 			reasons.append(f"link +{value}")
 
-		normalized = self.normalize_content(message.content or "")
+		normalized = self.normalize_content(content)
 		if normalized and normalized == previous_content:
 			value = settings["duplicate_pressure"]
 			increment += value
@@ -283,13 +285,18 @@ class PressureModerator:
 
 		now = time.monotonic()
 		author = sender or message.author
+		content = message.content or ""
+		if sender:
+			content = content.removesuffix(f"\nSent by {sender.mention}")
 		key = (message.guild.id, message.channel.id, author.id)
 		if edited:
 			saved = self.message_scores.get(message.id)
 			if saved is None:
 				return False
 			previous_score, previous_content, new_member_value = saved
-			score, reasons = self.calculate_increment(message, settings, previous_content, new_member_value)
+			score, reasons = self.calculate_increment(
+				message, settings, previous_content, new_member_value, content=content, sender=sender,
+			)
 			increment = score - previous_score
 			if increment <= 0:
 				return False
@@ -299,7 +306,7 @@ class PressureModerator:
 			previous_content = state.last_content if state else ""
 			new_member_value = self.new_member_multiplier(author, settings)
 			score, reasons = self.calculate_increment(
-				message, settings, previous_content, new_member_value, attribution_embed=sender is not None,
+				message, settings, previous_content, new_member_value, content=content, sender=sender,
 			)
 			increment = score
 
@@ -308,7 +315,7 @@ class PressureModerator:
 			del self.message_scores[next(iter(self.message_scores))]
 		state = self.user_states.setdefault(key, PressureState(last_seen=now))
 		if not edited:
-			state.last_content = self.normalize_content(message.content or "")
+			state.last_content = self.normalize_content(content)
 
 		state.pressure = self.decayed_pressure(state, settings, now)
 		threshold = self.threshold_for_message(message, settings)
